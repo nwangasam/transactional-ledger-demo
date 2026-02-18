@@ -48,4 +48,12 @@ nest-cli.json
 # Misc
 .cache/
 .temp/
+
+# Local environment
+.env
+.env.local
+.env.development
+.env.production
+
+# Guide
 guide.md

@@ -1,0 +1,260 @@
+# Transactional Ledger API - REST Client Test File
+# 
+# This file contains HTTP requests for testing the API using VS Code REST Client extension.
+# 
+# ## How to Use:
+# 1. Install the "REST Client" extension by Huachao Mao in VS Code
+# 2. Make sure the application is running (pnpm run start:dev)
+# 3. Click "Send Request" above each request block to execute
+# 4. Check the response in the preview pane
+#
+# ## Test Scenarios:
+# - Basic wallet operations (create, get)
+# - Fund transfers between wallets
+# - Payment webhook simulation with signature verification
+# - Idempotency testing (duplicate request prevention)
+# - Concurrent request testing
+
+@baseUrl = http://localhost:3000
+@WebhookSecret = whsec_test_secret_key
+
+### =============================================================================
+### WALLET OPERATIONS
+### =============================================================================
+
+# @name createWallet1
+# Create first wallet
+POST {{baseUrl}}/wallets
+Content-Type: application/json
+
+{
+  "name": "Main Wallet"
+}
+
+###
+
+# @name createWallet2
+# Create second wallet
+POST {{baseUrl}}/wallets
+Content-Type: application/json
+
+{
+  "name": "Savings Wallet"
+}
+
+###
+
+# Get wallet by ID
+# Replace {{walletId}} with actual ID from createWallet response
+@walletId = {{createWallet1.response.body.$.id}}
+
+GET {{baseUrl}}/wallets/{{walletId}}
+Content-Type: application/json
+
+### =============================================================================
+### FUND TRANSFER OPERATIONS
+### =============================================================================
+
+# @name transferFunds
+# Transfer funds between wallets
+# Requires: Two wallets created, and source wallet has sufficient balance
+POST {{baseUrl}}/wallets/transfer
+Content-Type: application/json
+Idempotency-Key: transfer-{{$randomInt 1 10000}}
+
+{
+  "fromWalletId": "{{createWallet1.response.body.$.id}}",
+  "toWalletId": "{{createWallet2.response.body.$.id}}",
+  "amount": "50.00",
+  "reference": "transfer-001"
+}
+
+###
+
+# Transfer with idempotency - send same request twice to verify idempotent behavior
+# The second request should return the same transactionId without processing again
+# @name transferIdempotent
+POST {{baseUrl}}/wallets/transfer
+Content-Type: application/json
+Idempotency-Key: transfer-idem-test-001
+
+{
+  "fromWalletId": "{{createWallet1.response.body.$.id}}",
+  "toWalletId": "{{createWallet2.response.body.$.id}}",
+  "amount": "25.00",
+  "reference": "transfer-idem-001"
+}
+
+### =============================================================================
+### PAYMENT WEBHOOK SIMULATION
+### =============================================================================
+
+# Helper: Generate webhook signature
+# This is a demonstration - in production, the payment provider generates this
+# Signature = HMAC-SHA256(timestamp.payload, secret)
+
+# @name webhookPayment
+# Process payment webhook (simulates Stripe/PayPal callback)
+# Note: Requires valid signature computed from payload
+POST {{baseUrl}}/webhook/payment
+Content-Type: application/json
+Idempotency-Key: webhook-{{$randomInt 1 10000}}
+Webhook-Signature: sha256-COMPUTE_SIGNATURE
+
+{
+  "walletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "100.00",
+  "externalReference": "pay_abc123xyz",
+  "provider": "stripe",
+  "timestamp": {{$timestamp}}
+}
+
+###
+
+# @name webhookPaymentWithValidSignature
+# Process payment with valid signature (computed)
+# This demonstrates the full webhook flow with signature verification
+# 
+# To compute signature manually:
+# 1. Get current timestamp: Math.floor(Date.now() / 1000)
+# 2. Create payload string: timestamp + "." + JSON.stringify(payload)
+# 3. Compute HMAC-SHA256 with secret: crypto.createHmac('sha256', secret).update(signedPayload).digest('hex')
+# 4. Format: sha256={signature}
+#
+# For testing, use this Node.js snippet:
+# ```
+# const crypto = require('crypto');
+# const secret = 'whsec_test_secret_key';
+# const timestamp = Math.floor(Date.now() / 1000);
+# const payload = { walletId: 'YOUR_WALLET_ID', amount: '100.00', externalReference: 'pay_test', timestamp };
+# const signedPayload = `${timestamp}.${JSON.stringify(payload)}`;
+# const signature = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
+# console.log(`sha256=${signature}`);
+# ```
+
+POST {{baseUrl}}/webhook/payment
+Content-Type: application/json
+Idempotency-Key: webhook-valid-sig-001
+Webhook-Signature: sha256-REPLACE_WITH_COMPUTED_SIGNATURE
+x-raw-body: {"walletId":"{{createWallet1.response.body.$.id}}","amount":"100.00","externalReference":"pay_test_001","timestamp":{{$timestamp}}}
+
+{
+  "walletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "100.00",
+  "externalReference": "pay_test_001",
+  "provider": "stripe",
+  "timestamp": {{$timestamp}}
+}
+
+###
+
+# @name webhookMissingIdempotency
+# Test: Webhook without Idempotency-Key (should fail)
+POST {{baseUrl}}/webhook/payment
+Content-Type: application/json
+Webhook-Signature: sha256-test
+
+{
+  "walletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "50.00",
+  "externalReference": "pay_no_idem",
+  "timestamp": {{$timestamp}}
+}
+
+###
+
+# @name webhookInvalidSignature
+# Test: Webhook with invalid signature (should fail verification)
+POST {{baseUrl}}/webhook/payment
+Content-Type: application/json
+Idempotency-Key: webhook-invalid-sig
+Webhook-Signature: sha256-invalidsignature123
+
+{
+  "walletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "50.00",
+  "externalReference": "pay_invalid",
+  "timestamp": {{$timestamp}}
+}
+
+### =============================================================================
+### IDEMPOTENCY TEST SCENARIOS
+### =============================================================================
+
+# @name idempotencyTest1
+# First request with idempotency key
+POST {{baseUrl}}/webhook/payment
+Content-Type: application/json
+Idempotency-Key: idem-test-duplicate-001
+Webhook-Signature: sha256-COMPUTE_SIGNATURE
+
+{
+  "walletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "75.00",
+  "externalReference": "pay_idem_test",
+  "timestamp": {{$timestamp}}
+}
+
+###
+
+# @name idempotencyTest2
+# Second request with SAME idempotency key (should return cached result)
+# Send this immediately after the first request
+POST {{baseUrl}}/webhook/payment
+Content-Type: application/json
+Idempotency-Key: idem-test-duplicate-001
+Webhook-Signature: sha256-COMPUTE_SIGNATURE
+
+{
+  "walletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "75.00",
+  "externalReference": "pay_idem_test",
+  "timestamp": {{$timestamp}}
+}
+
+###
+
+# Expected: Both requests return the same transactionId
+# The wallet balance should only increase by 75.00 (not 150.00)
+
+### =============================================================================
+### ERROR SCENARIOS
+### =============================================================================
+
+# Transfer to same wallet (should fail)
+POST {{baseUrl}}/wallets/transfer
+Content-Type: application/json
+
+{
+  "fromWalletId": "{{createWallet1.response.body.$.id}}",
+  "toWalletId": "{{createWallet1.response.body.$.id}}",
+  "amount": "10.00",
+  "reference": "transfer-same-wallet"
+}
+
+###
+
+# Transfer with insufficient balance (should fail)
+POST {{baseUrl}}/wallets/transfer
+Content-Type: application/json
+
+{
+  "fromWalletId": "{{createWallet1.response.body.$.id}}",
+  "toWalletId": "{{createWallet2.response.body.$.id}}",
+  "amount": "999999.00",
+  "reference": "transfer-insufficient-funds"
+}
+
+###
+
+# Get non-existent wallet (should return 404)
+GET {{baseUrl}}/wallets/00000000-0000-0000-0000-000000000000
+
+### =============================================================================
+### API DOCUMENTATION
+### =============================================================================
+
+# Access Swagger/OpenAPI documentation at:
+# http://localhost:3000/api
+
+###
